@@ -1,0 +1,13 @@
+# Deploys the prep-guide sync Worker. Steps are in the README ("Syncing across devices").
+name = "prep-guide-sync"
+main = "worker.js"
+compatibility_date = "2025-07-01"
+
+# Optional: serve it from your own domain instead of *.workers.dev.
+# The domain must be a zone in the same Cloudflare account.
+# routes = [{ pattern = "prep-sync.example.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "prep-guide-sync"
+database_id = "bb63f308-5e01-4ae3-9cba-6e216e20ff2e"

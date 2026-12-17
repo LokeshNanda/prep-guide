@@ -576,6 +576,7 @@ async function addPhoto(w,d,file,row){
 async function removePhoto(w,d,id,row){
   if(!confirm("Remove this photo?")) return;
   try{ await photoDel(id); }catch(e){}
+  syncPhotoDel(id);
   set(w,d,{imgs:(rec(w,d).imgs||[]).filter(i=>i.id!==id)},true,true);
   renderPhotos(row,w,d); updateToggleLabel(row,w,d);
 }
@@ -589,7 +590,7 @@ async function renderPhotos(row,w,d){
     const del=el("button","pdel","\u00d7"); del.type="button"; del.setAttribute("aria-label","Remove photo"); del.onclick=e=>{ e.stopPropagation(); removePhoto(w,d,im.id,row); };
     fig.append(img,del); box.appendChild(fig);
     try{
-      const blob=await photoGet(im.id);
+      const blob=(await photoGet(im.id))||(await syncPhotoGet(im.id));
       if(blob){ const url=URL.createObjectURL(blob); box._urls.push(url); img.src=url; img.onclick=()=>openLightbox(url); }
       else { fig.classList.add("missing"); fig.append(el("span",null,"Not on this device")); }
     }catch(e){ fig.classList.add("missing"); fig.append(el("span",null,"Unavailable")); }
@@ -635,13 +636,13 @@ function el(tag,cls,txt){ const e=document.createElement(tag); if(cls)e.classNam
 function esc(s){ return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
 function persisted(){ const {view,...rest}=state; const days={}; for(const k in rest.days){ const {open,hint,sol,...r}=rest.days[k]; if(Object.keys(r).length) days[k]=r; } return {...rest,days,updatedAt:new Date().toISOString()}; }
-function save(){
-  clearTimeout(saveTimer);
-  saveTimer=setTimeout(()=>{
-    try{ localStorage.setItem("sql-tracker",JSON.stringify(persisted())); }
-    catch(e){ $("#status").textContent="Couldn't save in this browser"; }
-  },600);
+function saveNow(quiet){
+  clearTimeout(saveTimer); saveTimer=null;
+  try{ localStorage.setItem("sql-tracker",JSON.stringify(persisted())); }
+  catch(e){ $("#status").textContent="Couldn't save in this browser"; }
+  if(quiet!==true) Sync.touch();
 }
+function save(){ clearTimeout(saveTimer); saveTimer=setTimeout(saveNow,600); }
 
 const STORE_KEY="sql-tracker";
 const TRACKER_ID="sql", EXPORT_NAME="sql-progress.json";
@@ -699,6 +700,236 @@ function wireTransfer(){
   inp.onchange=()=>{ if(inp.files&&inp.files[0]) importProgress(inp.files[0]); };
 }
 
+// ---- Optional sync between devices (Cloudflare Worker + D1: see sync-worker/ and the README) ----
+// Off until a Worker address and token are saved on the home page; until then it makes no requests.
+// Each saved object is split into fields ("start", "days/w3d2/note", ...), each with the time it last
+// changed. Devices merge field by field and the newest change wins, so a note typed on a laptop and a
+// day marked done on a phone both survive. This block is identical in every page: edit all copies.
+const SYNC_STORES=[STORE_KEY, STORE_KEY+":today"];
+const Sync=(()=>{
+  const P="prep-sync:", CFG=P+"config", STAT=P+"status", stores=SYNC_STORES;
+  const hooks={flush(){}, changed(){}, after(){}, status(){}};
+  const has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+  const isObj=v=>!!v&&typeof v==="object"&&!Array.isArray(v);
+  const get=k=>{ try{ return localStorage.getItem(k); }catch(e){ return null; } };
+  const put=(k,v)=>{ try{ localStorage.setItem(k,v); }catch(e){} };
+  const json=(k,f)=>{ try{ const v=JSON.parse(get(k)); return v==null?f:v; }catch(e){ return f; } };
+  const config=()=>{ const c=json(CFG,null); return c&&typeof c.url==="string"&&typeof c.token==="string"&&c.url&&c.token?c:null; };
+  const status=()=>json(STAT,null);
+  const setStatus=s=>{ put(STAT,JSON.stringify(s)); try{ hooks.status(s); }catch(e){} };
+  // meta = { field: { t: changed at, v: JSON text, x: deleted, d: not yet sent } }
+  const metaOf=s=>{ const m=json(P+"meta:"+s,null); return isObj(m)?m:{}; };
+  const putMeta=(s,m)=>put(P+"meta:"+s,JSON.stringify(m));
+
+  // Saved JSON -> { "path/of/field": JSON text }. Objects are split up to three levels deep.
+  function fieldsOf(text){
+    const out={}; let o; try{ o=JSON.parse(text); }catch(e){}
+    if(!isObj(o)) return out;
+    (function walk(v,path){
+      for(const k of Object.keys(v)){
+        if(k==="__proto__"||(!path.length&&k==="updatedAt")) continue;
+        const p=path.concat(encodeURIComponent(k));
+        if(isObj(v[k])&&p.length<3) walk(v[k],p); else out[p.join("/")]=JSON.stringify(v[k]);
+      }
+    })(o,[]);
+    return out;
+  }
+  // Bring a store's meta in line with what is saved now. What was on this device before sync is
+  // adopted with t = 1, so anything already on the server wins over it.
+  function note(store){
+    const had=get(P+"meta:"+store)!=null, text=get(store);
+    if(!had&&text==null) return false;
+    const meta=metaOf(store), cur=fieldsOf(text), now=Date.now(); let changed=false;
+    for(const f of Object.keys(cur)){
+      const e=has(meta,f)?meta[f]:null;
+      if(e&&!e.x&&e.v===cur[f]) continue;
+      meta[f]={t:had?Math.max(now,e?e.t+1:0):1, v:cur[f], d:1}; changed=true;
+    }
+    for(const f of Object.keys(meta)){
+      const e=meta[f];
+      if(e.x||has(cur,f)) continue;
+      meta[f]={t:Math.max(now,e.t+1), x:1, d:1}; changed=true;
+    }
+    if(changed||!had) putMeta(store,meta);
+    return changed;
+  }
+  // Write merged fields back into the saved object.
+  function apply(store,ch){
+    let o=json(store,null); if(!isObj(o)) o={};
+    for(const f of Object.keys(ch)){
+      let path, v; const del=ch[f]==null;
+      try{ path=f.split("/").map(decodeURIComponent); if(!del) v=JSON.parse(ch[f]); }catch(e){ continue; }
+      if(path.includes("__proto__")) continue;
+      const last=path.pop(), trail=[]; let p=o;
+      for(const s of path){
+        if(!isObj(p[s])){ if(del){ p=null; break; } p[s]={}; }
+        trail.push([p,s]); p=p[s];
+      }
+      if(!p) continue;
+      if(!del){ p[last]=v; continue; }
+      delete p[last];
+      for(let i=trail.length-1;i>=0;i--){ const [q,s]=trail[i]; if(Object.keys(q[s]).length) break; delete q[s]; }
+    }
+    put(store,JSON.stringify(o));
+  }
+  function pending(){
+    const out=[];
+    for(const s of stores){ const m=metaOf(s); for(const f of Object.keys(m)){ const e=m[f]; if(e.d) out.push({s, f, v:e.x?null:e.v, t:e.t}); } }
+    return out;
+  }
+  // Fold the server's rows into this device. Returns {store: {field: JSON text or null}} for what changed here.
+  function merge(rows,sent){
+    const touched={};
+    try{ hooks.flush(); }catch(e){}
+    for(const s of stores){
+      note(s);
+      const meta=metaOf(s), ch={};
+      // What was sent has arrived, unless it was changed again while the request was out.
+      for(const r of sent){ if(r.s!==s) continue; const e=has(meta,r.f)?meta[r.f]:null; if(e&&e.t===r.t) delete e.d; }
+      for(const r of rows){
+        if(!r||r.s!==s||typeof r.f!=="string"||typeof r.t!=="number"||(r.v!=null&&typeof r.v!=="string")) continue;
+        const e=has(meta,r.f)?meta[r.f]:null, gone=r.v==null;
+        if(e&&e.t>r.t) continue;   // this device has the newer change
+        if(gone?(e&&!e.x):(!e||e.x||e.v!==r.v)) ch[r.f]=gone?null:r.v;
+        meta[r.f]=gone?{t:r.t,x:1}:{t:r.t,v:r.v};
+      }
+      putMeta(s,meta);
+      if(Object.keys(ch).length){ apply(s,ch); touched[s]=ch; }
+    }
+    return touched;
+  }
+  function post(body,leaving){
+    const c=config(); if(!c) return Promise.reject(new Error("Sync is off."));
+    const text=JSON.stringify(body);
+    return fetch(c.url,{method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+c.token}, body:text, keepalive:leaving===true&&text.length<60000}).then(res=>{
+      if(res.status===401) throw new Error("The sync token was not accepted.");
+      if(!res.ok) throw new Error("The sync server answered with an error ("+res.status+").");
+      return res.json();
+    },()=>{ throw new Error(navigator.onLine===false?"Offline. Changes will sync when you are back online.":"Could not reach the sync server."); });
+  }
+
+  let running=null, again=false, timer=0, lastTry=0;
+  function sync(leaving){
+    if(!config()) return Promise.resolve(null);
+    if(running){ again=true; return running; }
+    lastTry=Date.now();
+    try{ hooks.flush(); }catch(e){}
+    stores.forEach(note);
+    const sent=pending();
+    running=post({entries:sent, stores}, leaving).then(data=>{
+      if(!data||!Array.isArray(data.entries)) throw new Error("That address did not answer like a prep-guide sync Worker.");
+      const touched=merge(data.entries,sent);
+      setStatus({ok:1, at:Date.now()});
+      if(Object.keys(touched).length){ try{ hooks.changed(touched); }catch(e){} }
+      try{ hooks.after(); }catch(e){}
+    }).catch(err=>{
+      setStatus({ok:0, at:Date.now(), error:String(err&&err.message||err)});
+    }).then(()=>{
+      running=null;
+      const s=status();
+      if(again||(s&&s.ok&&pending().length)){ again=false; schedule(); }
+      return s;
+    });
+    return running;
+  }
+  function schedule(){ if(!config()) return; clearTimeout(timer); timer=setTimeout(()=>{ timer=0; sync(); },1500); }
+  // Call after saving: sends the change shortly, if there is one.
+  function touch(){ if(config()&&stores.map(note).some(Boolean)) schedule(); }
+
+  function connect(url,token){
+    let u=null; try{ u=new URL(url); }catch(e){}
+    const local=u&&/^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+    if(!u||!(u.protocol==="https:"||(u.protocol==="http:"&&local))) return Promise.resolve({ok:0, at:Date.now(), error:"The Worker address must start with https://"});
+    if(!token) return Promise.resolve({ok:0, at:Date.now(), error:"Enter the sync token."});
+    put(CFG,JSON.stringify({url:u.href, token}));
+    // A different server may hold nothing yet, so offer it everything this device knows, photos included.
+    for(const s of stores){ const m=metaOf(s); let n=0; for(const f of Object.keys(m)){ m[f].d=1; n++; } if(n) putMeta(s,m); }
+    try{ Object.keys(localStorage).filter(k=>k.startsWith(P+"photos:")).forEach(k=>localStorage.removeItem(k)); }catch(e){}
+    return running?running.then(()=>sync()):sync();
+  }
+  function disconnect(){
+    clearTimeout(timer); timer=0;
+    try{ localStorage.removeItem(CFG); localStorage.removeItem(STAT); }catch(e){}
+    try{ hooks.status(null); }catch(e){}
+  }
+  function start(){
+    document.addEventListener("visibilitychange",()=>{
+      if(!config()) return;
+      if(document.visibilityState==="hidden"){ try{ hooks.flush(); }catch(e){} if(timer||stores.map(note).some(Boolean)){ clearTimeout(timer); timer=0; sync(true); } }   // do not lose a change made just before leaving
+      else if(Date.now()-lastTry>5000) sync();
+    });
+    addEventListener("online",()=>{ sync(); });
+    if(config()){ try{ hooks.status(status()); }catch(e){} sync(); }
+  }
+  return {hooks, config, status, sync, touch, post, connect, disconnect, start};
+})();
+
+// ---- Sync, this tracker's side: reload state when another device (or tab) changed it, and carry photos ----
+let syncRenderDue=false;
+function syncEditing(){ const a=document.activeElement; return !!a&&(a.tagName==="TEXTAREA"||(a.tagName==="INPUT"&&/^(text|search|url|number|date)$/.test(a.type))); }
+function syncRender(){
+  // Redrawing would drop the caret, so wait until the user leaves the field they are typing in.
+  if(syncEditing()){ if(!syncRenderDue){ syncRenderDue=true; document.activeElement.addEventListener("blur",()=>{ syncRenderDue=false; setTimeout(syncRender,0); },{once:true}); } return; }
+  render(); Sync.touch();
+}
+function syncAdopt(){
+  let l=null; try{ l=JSON.parse(localStorage.getItem(STORE_KEY)); }catch(e){}
+  if(!l||typeof l!=="object") return;
+  const old=state.days||{}, days=(l.days&&typeof l.days==="object")?l.days:{};
+  for(const k in old){
+    const o=old[k], n=days[k]||{}; let keep=null;
+    for(const f of ["open","hint","sol"]) if(o[f]!==undefined) (keep=keep||{})[f]=o[f];   // per-device view state
+    if(keep) days[k]={...keep,...n};
+    for(const im of (o.imgs||[])) if(!(n.imgs||[]).some(x=>x.id===im.id)) photoDel(im.id).catch(()=>{});
+  }
+  state={...state,...l,days,view:state.view}; if(!state.templates) state.templates={};
+  syncRender();
+}
+const SYNC_SENT="prep-sync:photos:"+STORE_KEY;   // ids of photos the server already has
+function syncSent(){ try{ const a=JSON.parse(localStorage.getItem(SYNC_SENT)); return Array.isArray(a)?a:[]; }catch(e){ return []; } }
+function syncMarkSent(ids){ try{ localStorage.setItem(SYNC_SENT,JSON.stringify(ids)); }catch(e){} }
+let syncPhotosBusy=false;
+async function syncPhotosUp(){
+  if(syncPhotosBusy||!Sync.config()) return; syncPhotosBusy=true;
+  try{
+    const live=[]; for(const k in state.days) for(const im of (state.days[k].imgs||[])) live.push(im.id);
+    const sent=syncSent().filter(id=>live.includes(id));
+    for(const id of live){
+      if(sent.includes(id)) continue;
+      const b=await photoGet(id); if(!b) continue;   // not on this device: it is fetched when shown
+      const v=await blobToDataURL(b);
+      if(v.length<=1900000) await Sync.post({photo:{op:"put", s:STORE_KEY, id, v}});
+      sent.push(id); syncMarkSent(sent);
+    }
+    syncMarkSent(sent);
+  }catch(e){}
+  syncPhotosBusy=false;
+}
+// A photo taken on another device: fetch it once, then it lives in this device's IndexedDB like any other.
+async function syncPhotoGet(id){
+  if(!Sync.config()) return null;
+  try{
+    const r=await Sync.post({photo:{op:"get", s:STORE_KEY, id}});
+    if(!r||typeof r.v!=="string"||!r.v.startsWith("data:image/")) return null;
+    const b=await (await fetch(r.v)).blob();
+    await photoPut(id,b); syncMarkSent([...syncSent(),id]);
+    return b;
+  }catch(e){ return null; }
+}
+function syncPhotoDel(id){ if(Sync.config()) Sync.post({photo:{op:"del", s:STORE_KEY, id}}).catch(()=>{}); }
+function syncStatus(s){
+  const el=$("#status"); if(!el) return;
+  if(!s){ if(/^Sync/.test(el.textContent)) el.textContent="Saved in this browser"; el.removeAttribute("title"); return; }
+  if(s.ok){ el.textContent="Synced "+new Date(s.at).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"}); el.removeAttribute("title"); }
+  else { el.textContent="Sync problem: saved in this browser"; el.title=s.error||""; }
+}
+Sync.hooks.flush=()=>{ if(saveTimer) saveNow(true); };
+Sync.hooks.changed=t=>{ if(t[STORE_KEY]) syncAdopt(); };
+Sync.hooks.after=syncPhotosUp;
+Sync.hooks.status=syncStatus;
+// Another tab (the home page, say) merged changes into this tracker's saved state: pick them up.
+addEventListener("storage",e=>{ if(e.key===STORE_KEY&&e.newValue&&!saveTimer&&Sync.config()) syncAdopt(); });
+
 function init(){
   try{ const l=localStorage.getItem("sql-tracker"); if(l) state={...state,...JSON.parse(l)}; }catch(e){}
   if(!state.days) state.days={}; if(!state.templates) state.templates={};
@@ -713,6 +944,7 @@ function init(){
   bootEngine();
 
   wireTransfer();
+  Sync.start();
   if(location.hash==="#today"){ const cur=currentWeek(); if(cur.d>=0){ state.view=cur.w; render(); setTimeout(()=>document.getElementById("day"+cur.d)?.scrollIntoView({block:"start"}),60); } }
 }
 init();

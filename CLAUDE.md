@@ -1,6 +1,7 @@
 # prep-guide
 
-Personal interview-prep trackers. Static site, no build step, deployed to GitHub Pages by
+Personal interview-prep trackers. Static site, no build step, no backend except the optional,
+self-hosted sync Worker. Deployed to GitHub Pages by
 `.github/workflows/pages.yml` on every push to `main`. The user site has a custom domain, so it is served
 at https://lokeshnanda.com/prep-guide/ and also opened directly from disk.
 
@@ -15,6 +16,7 @@ trackers/system-design.html System Design Tracker      20 weeks x 6 days = 120  
 trackers/kafka.html         Kafka Depth Tracker        16 weeks x 6 days = 96    localStorage key "kafka-tracker"
 manifest.webmanifest        PWA manifest (name, icons, start_url, shortcuts to each tracker)
 sw.js                       service worker: precaches the shell, network-first with cache fallback
+sync-worker/                optional Cloudflare Worker + D1 for cross-device sync, deployed separately with wrangler
 icons/                      icon.svg is the source; the PNGs are rendered from it
 ```
 
@@ -25,7 +27,8 @@ icons/                      icon.svg is the source; the PNGs are rendered from i
 - **Never break saved progress.** State is stored in `localStorage` under the key listed above.
   If you change the saved shape, migrate old data on load; never rename a key or drop fields.
 - **No new external dependencies** beyond Google Fonts (IBM Plex) and, in `sql.html` only,
-  sql.js from cdnjs. Everything else is inline.
+  sql.js from cdnjs. Everything else is inline. The sync Worker is not a dependency: it is the
+  user's own deployment, and no page contacts it until its address is saved in that browser.
 - **Mobile first and dark mode are requirements**, not extras. Every colour is a token on
   `:root`, redefined under `@media (prefers-color-scheme: dark)` and `:root[data-theme="dark"]`.
 - **Filenames stay lowercase kebab-case.** `index.html` links to them by relative path.
@@ -101,20 +104,21 @@ before saving.
   (DSA/PySpark/SD/Kafka say Log, SQL says Open).
 - Export `format:2` adds `photos: {id: dataURL}`; `importPhotos()` writes them back to IndexedDB
   after the state import. Old `format:1` files import fine (no photos).
-- Photos are per device until exported; a thumbnail whose blob is missing shows "Not on this
+- Photos are per device until exported or synced; a thumbnail whose blob is missing shows "Not on this
   device".
 
 ## Saving, export and import
 
-- `save()` writes the tracker's state to `localStorage` only (debounced). There is no server and
-  no artifact runtime; the page must never reference `window.claude`.
+- `save()` debounces `saveNow()`, which writes the tracker's state to `localStorage` and then calls
+  `Sync.touch()` (a no-op unless sync is configured). There is no artifact runtime; the page must
+  never reference `window.claude`.
 - **Export** builds `{tracker, format:1, exportedAt, ...persisted()}` and saves it as
   `<tracker>-progress-YYYY-MM-DD-HHMM.json` (local time). Destination is chosen by the platform:
   desktop Chrome/Edge get a native Save As dialog (`showSaveFilePicker`, any folder including a
   Google Drive or iCloud Drive sync folder); iPhone/iPad/Android get the share sheet
   (`navigator.share` with a file: "Save to Files" is iCloud Drive, the Drive app if installed);
   everything else gets a plain Blob download. User cancel (`AbortError`) is silent; other errors
-  fall through to the next method. Direct cloud APIs are out of scope (they need OAuth apps).
+  fall through to the next method. Direct Drive/iCloud APIs are out of scope (they need OAuth apps).
   **The shared file is named `.txt` with type `text/plain`**: Chromium's Web Share allowlist
   (`kPermitted` in `share_service_impl.cc`) includes `.txt` but not `.json`, and `canShare` returns
   false for disallowed types, which silently drops to the download path.
@@ -122,8 +126,44 @@ before saving.
   `tracker` matches this page, shows a confirm with done counts and export date, then
   **replaces** the saved state (no merge: days carry no timestamps, so merging could resurrect
   stale entries). Files without a `tracker` field are accepted.
-- Status line: "Saved in this browser" by default, "Exported …" / "Imported …" after a transfer,
+- Status line: "Saved in this browser" by default ("Synced h:mm" or "Sync problem: saved in this
+  browser" when sync is configured), "Exported …" / "Imported …" after a transfer,
   "Couldn't save in this browser" if `localStorage` throws (private mode, quota).
+
+## Sync (optional, Cloudflare Worker + D1)
+
+- Modelled on the notes repo. `sync-worker/worker.js` is one POST endpoint guarded by a
+  `SYNC_TOKEN` secret: `{entries, stores}` upserts fields where the incoming `t` is newer and
+  returns every row of the requested stores; `{photo:{op:"put"|"get"|"del", s, id, v}}` stores a
+  photo as a data URL (max 1.9M chars, a D1 row is 2 MB). Tables `entries` and `photos` are created
+  on first use. It must stay a separate Worker and database from notes-sync: both sites share the
+  lokeshnanda.com origin, and the notes client writes every row it receives into localStorage.
+- **The `const Sync=(()=>{...})()` block is identical in `index.html` and all five trackers**
+  (hard rule: no shared JS files). Change one copy, then copy it to the other five. It reads
+  `SYNC_STORES`, defined just above it: `[STORE_KEY, STORE_KEY+":today"]` in a tracker, all ten
+  keys on the home page.
+- It works purely on `localStorage`: `note(store)` diffs the saved JSON against
+  `prep-sync:meta:<store>` (`{field: {t, v, x: deleted, d: unsent}}`), `sync()` posts the unsent
+  fields, `merge()` folds the answer in and `apply()` writes the saved JSON back. Fields are paths
+  up to three levels deep, each segment `encodeURIComponent`-ed: `start`, `templates/w3`,
+  `days/w3d2/note`. `updatedAt` is never synced. Data that predates sync is adopted with `t = 1`,
+  so the server's copy wins ties (first device connected wins).
+- Other keys: `prep-sync:config` (`{url, token}`), `prep-sync:status`, and
+  `prep-sync:photos:<store>` (ids already on the server). None are part of export/import.
+- Tracker glue sits right after the block: `Sync.hooks.flush` saves a pending debounce before a
+  diff; `hooks.changed` calls `syncAdopt()`, which reloads `state` from localStorage while keeping
+  the per-device fields (`open`, `hint`, `sol`, `view`) and deletes local blobs of photos removed
+  elsewhere; `syncRender()` postpones `render()` until blur if the user is typing;
+  `hooks.after` runs `syncPhotosUp()`; `renderPhotos()` falls back to `syncPhotoGet()` when a blob
+  is missing. A `storage` listener adopts changes merged by another tab (only when sync is on).
+- If a tracker gains a new transient day field, add it to the list in `syncAdopt()` as well as
+  `persisted()`. Never call `saveNow()` when nothing changed: it would persist the default
+  `start` date on a fresh device and upload it.
+- The home page holds the settings panel (`#sync`), the `#sync=` setup-link handler, and an inline
+  QR generator (`PrepQR`, copied from notes' `tools/qr.js`). Syncs run on load, 1.5 s after a
+  change, on tab return, on `online`, and (with `keepalive`) when the tab is hidden.
+- To test: `npx wrangler dev --var SYNC_TOKEN:test` in `sync-worker/`, serve the repo, and connect
+  two browser profiles to `http://127.0.0.1:8787/` (plain http is allowed for localhost only).
 
 ## PWA
 
@@ -145,7 +185,7 @@ before saving.
 There are no automated tests. Open the changed file in a browser (or `python -m http.server`
 from the repo root and visit `/index.html`) and check:
 
-1. No console errors on load.
+1. No console errors on load, and no request to any sync address when sync is not configured.
 2. Light and dark modes both render.
 3. Mark a day done, reload, and confirm it persisted.
 4. Export, clear local storage, import the file, and confirm the progress comes back.

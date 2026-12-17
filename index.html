@@ -18,7 +18,7 @@
 <style>
 :root{
   --bg:#F2F4F7; --panel:#FFFFFF; --ink:#18212E; --ink2:#5B6675; --line:#DCE1E8;
-  --done:#1A7F50; --done-soft:#DDF3E8; --dot:#D4D9E1; --radius:12px;
+  --done:#1A7F50; --done-soft:#DDF3E8; --dot:#D4D9E1; --bad:#B42318; --radius:12px;
   --dsa:#2451D9; --dsa-soft:#E3E9FB;
   --sql:#7A3FBF; --sql-soft:#EFE4FA;
   --spark:#C2410C; --spark-soft:#FBE9DE;
@@ -28,7 +28,7 @@
 }
 @media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
   --bg:#141922; --panel:#1C2330; --ink:#EEF1F5; --ink2:#9AA5B5; --line:#2C3542;
-  --done:#4BC98C; --done-soft:#173A2B; --dot:#2F3947;
+  --done:#4BC98C; --done-soft:#173A2B; --dot:#2F3947; --bad:#FF8A7A;
   --dsa:#7C9BFF; --dsa-soft:#22305A;
   --sql:#C39BFF; --sql-soft:#33234F;
   --spark:#F59A6E; --spark-soft:#43271A;
@@ -37,7 +37,7 @@
 }}
 :root[data-theme="dark"]{
   --bg:#141922; --panel:#1C2330; --ink:#EEF1F5; --ink2:#9AA5B5; --line:#2C3542;
-  --done:#4BC98C; --done-soft:#173A2B; --dot:#2F3947;
+  --done:#4BC98C; --done-soft:#173A2B; --dot:#2F3947; --bad:#FF8A7A;
   --dsa:#7C9BFF; --dsa-soft:#22305A;
   --sql:#C39BFF; --sql-soft:#33234F;
   --spark:#F59A6E; --spark-soft:#43271A;
@@ -78,6 +78,28 @@ h2{font-size:18px;margin:0}
 :root[data-theme="dark"] .trow .tst.behind{background:#3F2A14;color:#F0A05C}
 .trow:hover .ttl,.trow:focus-visible .ttl{color:var(--c)}
 .trow:focus-visible{outline:2px solid var(--c);outline-offset:2px;border-radius:8px}
+.sync{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-top:18px;padding:0 18px}
+.sync summary{display:flex;align-items:center;gap:10px;min-height:48px;cursor:pointer;font-weight:600;font-size:14px;list-style:none}
+.sync summary::-webkit-details-marker{display:none}
+.sync summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:2px solid var(--ink2);border-bottom:2px solid var(--ink2);transform:rotate(45deg);transition:transform .15s}
+.sync[open] summary::after{transform:rotate(-135deg)}
+.sync summary:focus-visible{outline:2px solid var(--dsa);outline-offset:2px;border-radius:8px}
+.sdot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--dot)}
+.sdot.on{background:var(--done)}
+.sdot.bad{background:var(--bad)}
+.shelp{margin:0 0 12px;color:var(--ink2);font-size:13.5px;max-width:70ch}
+.shelp a{color:inherit}
+.sync form{padding-bottom:16px}
+.sync label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
+.sync input{width:100%;max-width:520px;font:inherit;font-size:16px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.sync input:focus-visible{outline:2px solid var(--dsa);outline-offset:1px}
+.sstat{margin:10px 0 0;min-height:1.5em;font-size:13.5px;color:var(--ink2);overflow-wrap:anywhere}
+.sstat.bad{color:var(--bad)}
+.srow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.srow .btn{min-height:40px}
+.btn.primary{background:var(--dsa);border-color:var(--dsa);color:var(--panel);font-weight:600}
+#syncQr{padding-bottom:16px}
+#syncQr svg{display:block;width:min(260px,100%);height:auto;background:#fff;border-radius:10px;margin-bottom:8px}
 footer{margin-top:32px;color:var(--ink2);font-size:13px}
 footer a{color:inherit}
 </style>
@@ -133,7 +155,29 @@ footer a{color:inherit}
   </a>
 </main>
 
-<footer>Progress lives in this browser's local storage, per tracker. To carry it to another device, use Export in a tracker, then Import on the other device.<br><span id="iosHint" hidden>To install on iPhone or iPad: tap Share, then "Add to Home Screen".</span></footer>
+<details class="sync" id="sync">
+  <summary><span class="sdot" id="syncDot"></span><span id="syncSum">Sync between devices: off</span></summary>
+  <p class="shelp">Optional. Progress, notes and photos can sync through a small Cloudflare Worker that you deploy to your own account (it fits the free tier; the steps are in the <a href="https://github.com/LokeshNanda/prep-guide#syncing-across-devices-optional">README</a>). Without it nothing leaves this browser, and Export and Import work as before. Connect the device that holds your progress first.</p>
+  <form id="syncForm">
+    <label for="syncUrl">Worker address</label>
+    <input id="syncUrl" type="url" placeholder="https://prep-guide-sync.example.workers.dev" required autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="syncToken">Sync token</label>
+    <input id="syncToken" type="password" required autocomplete="off">
+    <p class="sstat" id="syncStat" role="status"></p>
+    <div class="srow">
+      <button class="btn primary" type="submit">Save and sync</button>
+      <button class="btn" id="syncLink" type="button" hidden>Copy setup link</button>
+      <button class="btn" id="syncQrBtn" type="button" hidden aria-expanded="false">Show QR code</button>
+      <button class="btn" id="syncOff" type="button" hidden>Turn off</button>
+    </div>
+  </form>
+  <div id="syncQr" hidden>
+    <div id="syncQrCode"></div>
+    <p class="shelp">Scan this with the other device's camera. The code and the setup link contain the token, so treat them like a password.</p>
+  </div>
+</details>
+
+<footer><span id="footNote">Progress lives in this browser's local storage, per tracker. To carry it to another device, use Export in a tracker, then Import on the other device, or turn on sync above.</span><br><span id="iosHint" hidden>To install on iPhone or iPad: tap Share, then "Add to Home Screen".</span></footer>
 </div>
 
 <script>
@@ -156,6 +200,8 @@ const TRACKERS=[
 ];
 document.getElementById("todayDate").textContent=new Date().toLocaleDateString(undefined,{weekday:"long",day:"numeric",month:"long"});
 const rows=document.getElementById("todayRows");
+function paint(){
+rows.replaceChildren();
 TRACKERS.forEach(t=>{
   let s=null; try{ s=JSON.parse(localStorage.getItem(t.key+":today")); }catch(e){}
   const a=document.createElement("a"); a.className="trow"; a.href=t.href+"#today"; a.style.cssText=`--c:var(--${t.c});--c-soft:var(--${t.c}-soft)`;
@@ -180,6 +226,428 @@ document.querySelectorAll("a.card[data-key]").forEach(card=>{
   card.querySelector(".done").textContent=done;
   card.querySelector(".bar span").style.width=(Math.min(done,total)/total*100)+"%";
 });
+}
+paint();
+
+const SYNC_STORES=TRACKERS.flatMap(t=>[t.key, t.key+":today"]);
+// ---- Optional sync between devices (Cloudflare Worker + D1: see sync-worker/ and the README) ----
+// Off until a Worker address and token are saved on the home page; until then it makes no requests.
+// Each saved object is split into fields ("start", "days/w3d2/note", ...), each with the time it last
+// changed. Devices merge field by field and the newest change wins, so a note typed on a laptop and a
+// day marked done on a phone both survive. This block is identical in every page: edit all copies.
+const Sync=(()=>{
+  const P="prep-sync:", CFG=P+"config", STAT=P+"status", stores=SYNC_STORES;
+  const hooks={flush(){}, changed(){}, after(){}, status(){}};
+  const has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+  const isObj=v=>!!v&&typeof v==="object"&&!Array.isArray(v);
+  const get=k=>{ try{ return localStorage.getItem(k); }catch(e){ return null; } };
+  const put=(k,v)=>{ try{ localStorage.setItem(k,v); }catch(e){} };
+  const json=(k,f)=>{ try{ const v=JSON.parse(get(k)); return v==null?f:v; }catch(e){ return f; } };
+  const config=()=>{ const c=json(CFG,null); return c&&typeof c.url==="string"&&typeof c.token==="string"&&c.url&&c.token?c:null; };
+  const status=()=>json(STAT,null);
+  const setStatus=s=>{ put(STAT,JSON.stringify(s)); try{ hooks.status(s); }catch(e){} };
+  // meta = { field: { t: changed at, v: JSON text, x: deleted, d: not yet sent } }
+  const metaOf=s=>{ const m=json(P+"meta:"+s,null); return isObj(m)?m:{}; };
+  const putMeta=(s,m)=>put(P+"meta:"+s,JSON.stringify(m));
+
+  // Saved JSON -> { "path/of/field": JSON text }. Objects are split up to three levels deep.
+  function fieldsOf(text){
+    const out={}; let o; try{ o=JSON.parse(text); }catch(e){}
+    if(!isObj(o)) return out;
+    (function walk(v,path){
+      for(const k of Object.keys(v)){
+        if(k==="__proto__"||(!path.length&&k==="updatedAt")) continue;
+        const p=path.concat(encodeURIComponent(k));
+        if(isObj(v[k])&&p.length<3) walk(v[k],p); else out[p.join("/")]=JSON.stringify(v[k]);
+      }
+    })(o,[]);
+    return out;
+  }
+  // Bring a store's meta in line with what is saved now. What was on this device before sync is
+  // adopted with t = 1, so anything already on the server wins over it.
+  function note(store){
+    const had=get(P+"meta:"+store)!=null, text=get(store);
+    if(!had&&text==null) return false;
+    const meta=metaOf(store), cur=fieldsOf(text), now=Date.now(); let changed=false;
+    for(const f of Object.keys(cur)){
+      const e=has(meta,f)?meta[f]:null;
+      if(e&&!e.x&&e.v===cur[f]) continue;
+      meta[f]={t:had?Math.max(now,e?e.t+1:0):1, v:cur[f], d:1}; changed=true;
+    }
+    for(const f of Object.keys(meta)){
+      const e=meta[f];
+      if(e.x||has(cur,f)) continue;
+      meta[f]={t:Math.max(now,e.t+1), x:1, d:1}; changed=true;
+    }
+    if(changed||!had) putMeta(store,meta);
+    return changed;
+  }
+  // Write merged fields back into the saved object.
+  function apply(store,ch){
+    let o=json(store,null); if(!isObj(o)) o={};
+    for(const f of Object.keys(ch)){
+      let path, v; const del=ch[f]==null;
+      try{ path=f.split("/").map(decodeURIComponent); if(!del) v=JSON.parse(ch[f]); }catch(e){ continue; }
+      if(path.includes("__proto__")) continue;
+      const last=path.pop(), trail=[]; let p=o;
+      for(const s of path){
+        if(!isObj(p[s])){ if(del){ p=null; break; } p[s]={}; }
+        trail.push([p,s]); p=p[s];
+      }
+      if(!p) continue;
+      if(!del){ p[last]=v; continue; }
+      delete p[last];
+      for(let i=trail.length-1;i>=0;i--){ const [q,s]=trail[i]; if(Object.keys(q[s]).length) break; delete q[s]; }
+    }
+    put(store,JSON.stringify(o));
+  }
+  function pending(){
+    const out=[];
+    for(const s of stores){ const m=metaOf(s); for(const f of Object.keys(m)){ const e=m[f]; if(e.d) out.push({s, f, v:e.x?null:e.v, t:e.t}); } }
+    return out;
+  }
+  // Fold the server's rows into this device. Returns {store: {field: JSON text or null}} for what changed here.
+  function merge(rows,sent){
+    const touched={};
+    try{ hooks.flush(); }catch(e){}
+    for(const s of stores){
+      note(s);
+      const meta=metaOf(s), ch={};
+      // What was sent has arrived, unless it was changed again while the request was out.
+      for(const r of sent){ if(r.s!==s) continue; const e=has(meta,r.f)?meta[r.f]:null; if(e&&e.t===r.t) delete e.d; }
+      for(const r of rows){
+        if(!r||r.s!==s||typeof r.f!=="string"||typeof r.t!=="number"||(r.v!=null&&typeof r.v!=="string")) continue;
+        const e=has(meta,r.f)?meta[r.f]:null, gone=r.v==null;
+        if(e&&e.t>r.t) continue;   // this device has the newer change
+        if(gone?(e&&!e.x):(!e||e.x||e.v!==r.v)) ch[r.f]=gone?null:r.v;
+        meta[r.f]=gone?{t:r.t,x:1}:{t:r.t,v:r.v};
+      }
+      putMeta(s,meta);
+      if(Object.keys(ch).length){ apply(s,ch); touched[s]=ch; }
+    }
+    return touched;
+  }
+  function post(body,leaving){
+    const c=config(); if(!c) return Promise.reject(new Error("Sync is off."));
+    const text=JSON.stringify(body);
+    return fetch(c.url,{method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+c.token}, body:text, keepalive:leaving===true&&text.length<60000}).then(res=>{
+      if(res.status===401) throw new Error("The sync token was not accepted.");
+      if(!res.ok) throw new Error("The sync server answered with an error ("+res.status+").");
+      return res.json();
+    },()=>{ throw new Error(navigator.onLine===false?"Offline. Changes will sync when you are back online.":"Could not reach the sync server."); });
+  }
+
+  let running=null, again=false, timer=0, lastTry=0;
+  function sync(leaving){
+    if(!config()) return Promise.resolve(null);
+    if(running){ again=true; return running; }
+    lastTry=Date.now();
+    try{ hooks.flush(); }catch(e){}
+    stores.forEach(note);
+    const sent=pending();
+    running=post({entries:sent, stores}, leaving).then(data=>{
+      if(!data||!Array.isArray(data.entries)) throw new Error("That address did not answer like a prep-guide sync Worker.");
+      const touched=merge(data.entries,sent);
+      setStatus({ok:1, at:Date.now()});
+      if(Object.keys(touched).length){ try{ hooks.changed(touched); }catch(e){} }
+      try{ hooks.after(); }catch(e){}
+    }).catch(err=>{
+      setStatus({ok:0, at:Date.now(), error:String(err&&err.message||err)});
+    }).then(()=>{
+      running=null;
+      const s=status();
+      if(again||(s&&s.ok&&pending().length)){ again=false; schedule(); }
+      return s;
+    });
+    return running;
+  }
+  function schedule(){ if(!config()) return; clearTimeout(timer); timer=setTimeout(()=>{ timer=0; sync(); },1500); }
+  // Call after saving: sends the change shortly, if there is one.
+  function touch(){ if(config()&&stores.map(note).some(Boolean)) schedule(); }
+
+  function connect(url,token){
+    let u=null; try{ u=new URL(url); }catch(e){}
+    const local=u&&/^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+    if(!u||!(u.protocol==="https:"||(u.protocol==="http:"&&local))) return Promise.resolve({ok:0, at:Date.now(), error:"The Worker address must start with https://"});
+    if(!token) return Promise.resolve({ok:0, at:Date.now(), error:"Enter the sync token."});
+    put(CFG,JSON.stringify({url:u.href, token}));
+    // A different server may hold nothing yet, so offer it everything this device knows, photos included.
+    for(const s of stores){ const m=metaOf(s); let n=0; for(const f of Object.keys(m)){ m[f].d=1; n++; } if(n) putMeta(s,m); }
+    try{ Object.keys(localStorage).filter(k=>k.startsWith(P+"photos:")).forEach(k=>localStorage.removeItem(k)); }catch(e){}
+    return running?running.then(()=>sync()):sync();
+  }
+  function disconnect(){
+    clearTimeout(timer); timer=0;
+    try{ localStorage.removeItem(CFG); localStorage.removeItem(STAT); }catch(e){}
+    try{ hooks.status(null); }catch(e){}
+  }
+  function start(){
+    document.addEventListener("visibilitychange",()=>{
+      if(!config()) return;
+      if(document.visibilityState==="hidden"){ try{ hooks.flush(); }catch(e){} if(timer||stores.map(note).some(Boolean)){ clearTimeout(timer); timer=0; sync(true); } }   // do not lose a change made just before leaving
+      else if(Date.now()-lastTry>5000) sync();
+    });
+    addEventListener("online",()=>{ sync(); });
+    if(config()){ try{ hooks.status(status()); }catch(e){} sync(); }
+  }
+  return {hooks, config, status, sync, touch, post, connect, disconnect, start};
+})();
+
+// ---- Sync panel. The home page syncs every tracker, so the cards and the Today strip are current without opening each one. ----
+(()=>{
+  const $=id=>document.getElementById(id);
+  const box=$("sync"), url=$("syncUrl"), token=$("syncToken"), stat=$("syncStat"), qrBox=$("syncQr"), qrBtn=$("syncQrBtn");
+  const served=location.protocol.startsWith("http");
+  const link=()=>{ const c=Sync.config(); return c?location.href.split("#")[0]+"#sync="+encodeURIComponent(JSON.stringify([c.url,c.token])):""; };
+  const hideQr=()=>{ qrBox.hidden=true; $("syncQrCode").replaceChildren(); qrBtn.setAttribute("aria-expanded","false"); qrBtn.textContent="Show QR code"; };
+  const say=(text,bad)=>{ stat.textContent=text; stat.classList.toggle("bad",!!bad); };
+  function paintSync(){
+    const c=Sync.config(), s=Sync.status(), bad=!!(c&&s&&!s.ok);
+    $("syncSum").textContent="Sync between devices: "+(!c?"off":bad?"problem":"on");
+    $("syncDot").className="sdot"+(!c?"":bad?" bad":" on");
+    $("syncOff").hidden=!c; $("syncLink").hidden=qrBtn.hidden=!c||!served;
+    if(!c) hideQr();
+    if(c&&document.activeElement!==url&&document.activeElement!==token){ url.value=c.url; token.value=c.token; }
+    say(!c?"":!s?"Not synced yet.":s.ok?"Synced at "+new Date(s.at).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})+".":s.error, bad);
+  }
+  async function connect(u,t){
+    hideQr(); say("Syncing\u2026");
+    const s=await Sync.connect(u,t);
+    paintSync();
+    if(s&&!s.ok) say(s.error,true);
+  }
+  $("syncForm").onsubmit=e=>{ e.preventDefault(); connect(url.value.trim(),token.value.trim()); };
+  $("syncOff").onclick=()=>{ Sync.disconnect(); paintSync(); say("Sync is off. Your progress stays in this browser."); };
+  $("syncLink").onclick=async()=>{
+    try{ await navigator.clipboard.writeText(link()); say("Setup link copied. Open it on the other device. It contains the token, so treat it like a password."); }
+    catch(e){ prompt("Copy this setup link and open it on the other device:",link()); }
+  };
+  // The setup link as a QR code, for a phone to scan from this screen.
+  qrBtn.onclick=()=>{
+    if(!qrBox.hidden){ hideQr(); return; }
+    try{
+      const grid=PrepQR(link()), size=grid.length, edge=4, ns="http://www.w3.org/2000/svg";
+      const svg=document.createElementNS(ns,"svg"), p=document.createElementNS(ns,"path"); let d="";
+      grid.forEach((line,y)=>line.forEach((dark,x)=>{ if(dark) d+="M"+(x+edge)+" "+(y+edge)+"h1v1h-1z"; }));
+      svg.setAttribute("viewBox","0 0 "+(size+2*edge)+" "+(size+2*edge)); svg.setAttribute("role","img");
+      svg.setAttribute("aria-label","QR code of the setup link"); svg.setAttribute("shape-rendering","crispEdges");
+      p.setAttribute("d",d); p.setAttribute("fill","#000"); svg.append(p);
+      $("syncQrCode").replaceChildren(svg); qrBox.hidden=false; qrBtn.setAttribute("aria-expanded","true"); qrBtn.textContent="Hide QR code";
+    }catch(e){ say("Could not make a QR code. Use Copy setup link instead.",true); }
+  };
+  Sync.hooks.changed=paint;
+  Sync.hooks.status=paintSync;
+  addEventListener("storage",e=>{ if(e.key&&!e.key.startsWith("prep-sync:meta")) { paint(); paintSync(); } });
+  paintSync();
+  Sync.start();
+  // Opened from a setup link (index.html#sync=...): ask, then connect this device. The token is dropped from the address bar either way.
+  const setup=location.hash.match(/^#sync=(.+)$/);
+  if(setup){
+    try{ history.replaceState(null,"",location.pathname+location.search); }catch(e){}
+    try{
+      const [u,t]=JSON.parse(decodeURIComponent(setup[1]));
+      if(typeof u==="string"&&typeof t==="string"&&confirm("Turn on sync for this device, using "+new URL(u).host+"?")){ box.open=true; url.value=u; token.value=t; connect(u,t); }
+    }catch(e){}
+  }
+})();
+</script>
+<script>
+// A small QR code generator, used above to show the sync setup link as a code a phone can scan.
+//
+//   PrepQR("some text")  ->  rows of true (dark) / false (light), without the quiet border
+//
+// It writes the text as bytes (UTF-8) at error correction level L, the densest level,
+// and picks the smallest symbol that fits. It throws when the text is too long for any.
+(function () {
+  "use strict";
+
+  // Error correction level L, by version (1 to 40): check bytes per block, and number of blocks.
+  var ECC = [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30];
+  var BLOCKS = [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25];
+
+  // Modules left for data and check bytes once the fixed patterns are drawn.
+  function rawModules(ver) {
+    var n = (16 * ver + 128) * ver + 64, a;
+    if (ver >= 2) {
+      a = Math.floor(ver / 7) + 2;
+      n -= (25 * a - 10) * a - 55;
+      if (ver >= 7) n -= 36;
+    }
+    return n;
+  }
+  function dataBytes(ver) { return Math.floor(rawModules(ver) / 8) - ECC[ver] * BLOCKS[ver]; }
+
+  // Reed-Solomon check bytes, over GF(256) with the polynomial 0x11D.
+  function mul(x, y) {
+    var z = 0, i;
+    for (i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; }
+    return z;
+  }
+  function divisor(degree) {
+    var out = [], root = 1, i, j;
+    for (i = 0; i < degree - 1; i++) out.push(0);
+    out.push(1);
+    for (i = 0; i < degree; i++) {
+      for (j = 0; j < out.length; j++) {
+        out[j] = mul(out[j], root);
+        if (j + 1 < out.length) out[j] ^= out[j + 1];
+      }
+      root = mul(root, 2);
+    }
+    return out;
+  }
+  function remainder(data, div) {
+    var out = div.map(function () { return 0; });
+    data.forEach(function (b) {
+      var factor = b ^ out.shift();
+      out.push(0);
+      div.forEach(function (c, i) { out[i] ^= mul(c, factor); });
+    });
+    return out;
+  }
+
+  // The text as data bytes for the chosen version: mode, length, bytes, padding.
+  function dataFor(bytes, ver) {
+    var bits = [], capacity = dataBytes(ver) * 8, out = [], i, pad;
+    function put(value, length) { for (var k = length - 1; k >= 0; k--) bits.push((value >>> k) & 1); }
+    put(4, 4);
+    put(bytes.length, ver < 10 ? 8 : 16);
+    bytes.forEach(function (b) { put(b, 8); });
+    put(0, Math.min(4, capacity - bits.length));
+    put(0, (8 - bits.length % 8) % 8);
+    for (pad = 0xEC; bits.length < capacity; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    for (i = 0; i < bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8).join(""), 2));
+    return out;
+  }
+
+  // Split into blocks, add check bytes to each, and interleave them.
+  function withChecks(data, ver) {
+    var count = BLOCKS[ver], ecc = ECC[ver], total = Math.floor(rawModules(ver) / 8);
+    var shortCount = count - total % count, shortLen = Math.floor(total / count);
+    var div = divisor(ecc), blocks = [], out = [], at = 0, i, j, part;
+    for (i = 0; i < count; i++) {
+      part = data.slice(at, at + shortLen - ecc + (i < shortCount ? 0 : 1));
+      at += part.length;
+      blocks.push(part.concat(i < shortCount ? [0] : [], remainder(part, div)));
+    }
+    for (i = 0; i < blocks[0].length; i++) {
+      for (j = 0; j < count; j++) {
+        if (i !== shortLen - ecc || j >= shortCount) out.push(blocks[j][i]);   // skip the filler of short blocks
+      }
+    }
+    return out;
+  }
+
+  var MASKS = [
+    function (x, y) { return (x + y) % 2 === 0; },
+    function (x, y) { return y % 2 === 0; },
+    function (x, y) { return x % 3 === 0; },
+    function (x, y) { return (x + y) % 3 === 0; },
+    function (x, y) { return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; },
+    function (x, y) { return x * y % 2 + x * y % 3 === 0; },
+    function (x, y) { return (x * y % 2 + x * y % 3) % 2 === 0; },
+    function (x, y) { return ((x + y) % 2 + x * y % 3) % 2 === 0; }
+  ];
+
+  function build(codewords, ver) {
+    var size = ver * 4 + 17, grid = [], fixed = [], x, y, i, j;
+    for (y = 0; y < size; y++) { grid.push(new Array(size).fill(false)); fixed.push(new Array(size).fill(false)); }
+    function set(x, y, dark) { grid[y][x] = !!dark; fixed[y][x] = true; }
+
+    function finder(cx, cy) {
+      for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+        var d = Math.max(Math.abs(dx), Math.abs(dy)), xx = cx + dx, yy = cy + dy;
+        if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, d !== 2 && d !== 4);
+      }
+    }
+    function format(mask) {
+      var data = (1 << 3) | mask, rem = data, bits, k;   // 1 = error correction level L
+      for (k = 0; k < 10; k++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      bits = ((data << 10) | rem) ^ 0x5412;
+      function bit(n) { return (bits >>> n) & 1; }
+      for (k = 0; k <= 5; k++) set(8, k, bit(k));
+      set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+      for (k = 9; k < 15; k++) set(14 - k, 8, bit(k));
+      for (k = 0; k < 8; k++) set(size - 1 - k, 8, bit(k));
+      for (k = 8; k < 15; k++) set(8, size - 15 + k, bit(k));
+      set(8, size - 8, 1);
+    }
+
+    // Fixed patterns: timing lines, the three corner finders, alignment squares, version number.
+    for (i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    var align = [], count = Math.floor(ver / 7) + 2, step = ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (count * 2 - 2)) * 2, pos;
+    if (ver > 1) { align = [6]; for (pos = size - 7; align.length < count; pos -= step) align.splice(1, 0, pos); }
+    for (i = 0; i < align.length; i++) for (j = 0; j < align.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+      for (y = -2; y <= 2; y++) for (x = -2; x <= 2; x++) set(align[i] + x, align[j] + y, Math.max(Math.abs(x), Math.abs(y)) !== 1);
+    }
+    format(0);   // reserves the places; the real bits are written once the mask is chosen
+    if (ver >= 7) {
+      var rem = ver, bits;
+      for (i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      bits = (ver << 12) | rem;
+      for (i = 0; i < 18; i++) {
+        x = size - 11 + i % 3; y = Math.floor(i / 3);
+        set(x, y, (bits >>> i) & 1); set(y, x, (bits >>> i) & 1);
+      }
+    }
+
+    // Data, in the zigzag from the bottom right corner.
+    var n = 0, right, vert;
+    for (right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (vert = 0; vert < size; vert++) for (j = 0; j < 2; j++) {
+        x = right - j;
+        y = ((right + 1) & 2) === 0 ? size - 1 - vert : vert;
+        if (!fixed[y][x] && n < codewords.length * 8) { grid[y][x] = ((codewords[n >>> 3] >>> (7 - (n & 7))) & 1) === 1; n++; }
+      }
+    }
+
+    function flip(mask) {
+      for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) if (!fixed[y][x] && MASKS[mask](x, y)) grid[y][x] = !grid[y][x];
+    }
+    // How hard the result is to scan: long runs, blocks, finder look-alikes, uneven balance.
+    function penalty() {
+      var score = 0, dark = 0, x, y, k, line, run, text;
+      for (k = 0; k < 2; k++) for (y = 0; y < size; y++) {
+        line = [];
+        for (x = 0; x < size; x++) line.push(k ? grid[x][y] : grid[y][x]);
+        for (x = 1, run = 1; x <= size; x++) {
+          if (x < size && line[x] === line[x - 1]) { run++; continue; }
+          if (run >= 5) score += run - 2;
+          run = 1;
+        }
+        text = "0000" + line.map(function (d) { return d ? 1 : 0; }).join("") + "0000";
+        for (x = text.indexOf("10111010000"); x >= 0; x = text.indexOf("10111010000", x + 1)) score += 40;
+        for (x = text.indexOf("00001011101"); x >= 0; x = text.indexOf("00001011101", x + 1)) score += 40;
+      }
+      for (y = 0; y < size; y++) for (x = 0; x < size; x++) {
+        if (grid[y][x]) dark++;
+        if (x + 1 < size && y + 1 < size && grid[y][x] === grid[y][x + 1] && grid[y][x] === grid[y + 1][x] && grid[y][x] === grid[y + 1][x + 1]) score += 3;
+      }
+      return score + Math.max(0, Math.ceil(Math.abs(dark * 20 - size * size * 10) / (size * size)) - 1) * 10;
+    }
+
+    var best = 0, least = Infinity, mask, score;
+    for (mask = 0; mask < 8; mask++) {
+      flip(mask); format(mask);
+      score = penalty();
+      if (score < least) { least = score; best = mask; }
+      flip(mask);   // flipping twice restores the data
+    }
+    flip(best); format(best);
+    return grid;
+  }
+
+  window.PrepQR = function (text) {
+    var bytes = Array.prototype.slice.call(new TextEncoder().encode(String(text))), ver;
+    for (ver = 1; ver <= 40; ver++) {
+      if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= dataBytes(ver) * 8) return build(withChecks(dataFor(bytes, ver), ver), ver);
+    }
+    throw new Error("Too long for a QR code.");
+  };
+})();
 </script>
 <script>
 if("serviceWorker" in navigator && location.protocol.startsWith("http")){

@@ -15,3 +15,7 @@ scratch/
 
 # Playwright output
 .playwright-mcp/
+
+# Wrangler (sync-worker local dev)
+.wrangler/
+.dev.vars
